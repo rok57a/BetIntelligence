@@ -1,0 +1,18 @@
+# Your tip websites, one link per line, grouped by sport.
+# Lines starting with # are ignored.
+# Version 1 only reads the [Horse Racing] section; other sports come later.
+
+[Horse Racing]
+https://www.onthepunt.co.nz/
+https://mrtab.com.au/category/daily-free-tip/
+https://www.justhorseracing.com.au/category/tips
+https://punthub.com.au/tips
+https://formpicks.com/racing
+
+[NBA]
+https://www.actionnetwork.com/nba
+https://www.statsinsider.com.au/best-bets/nba
+
+[NFL]
+https://www.actionnetwork.com/nfl
+https://www.statsinsider.com.au/best-bets/nfl
