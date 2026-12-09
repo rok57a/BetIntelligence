@@ -1623,8 +1623,13 @@ button{font-size:1rem;padding:10px 16px;border-radius:8px;border:1px solid var(-
 table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{border-bottom:1px solid var(--bd);padding:6px;text-align:left}
 </style></head><body>
 <h1>Common tips</h1>
-<p class="mut">Generated $stamp (Sydney). A pick is listed when $minsrc or more sites agree. <b>Bold</b> = Just Horse Racing best bet or next best. <u>Underlined</u> = Mr Tab best bet or Punt Hub best of the day that Just Horse Racing doesn't have.</p>
+<p class="mut">Generated <span id="stamp">$stamp</span> (Sydney). A pick is listed when $minsrc or more sites agree. <b>Bold</b> = Just Horse Racing best bet or next best. <u>Underlined</u> = Mr Tab best bet or Punt Hub best of the day that Just Horse Racing doesn't have.</p>
 <button onclick="copyText()" id="btn">Copy for notepad</button>
+<div id="runbox" style="display:none;margin:12px 0">
+<button onclick="runScript()" id="runbtn">Refresh tips (run the script)</button>
+<span class="mut" id="runmsg"></span>
+<div class="mut"><a href="#" onclick="forgetToken();return false">Forget saved token</a></div>
+</div>
 <pre id="out">$text</pre>
 <h2>Who agreed</h2>
 $agree
@@ -1632,6 +1637,53 @@ $agree
 $counts
 $warnings
 <script>
+(function(){
+  var host=location.hostname;
+  if(host.slice(-10)!=='.github.io'){return}
+  var owner=host.split('.')[0], repo=location.pathname.split('/')[1];
+  if(!repo){return}
+  var KEY='gh_token_'+repo;
+  document.getElementById('runbox').style.display='block';
+  function say(t){document.getElementById('runmsg').textContent=' '+t}
+  function dispatch(tok,ref){
+    return fetch('https://api.github.com/repos/'+owner+'/'+repo+'/actions/workflows/tips.yml/dispatches',{
+      method:'POST',
+      headers:{'Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json',
+               'X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},
+      body:JSON.stringify({ref:ref})});
+  }
+  function waitForNewPage(oldStamp,tries){
+    if(tries>40){say('Still running. Try reloading in a minute or two.');return}
+    setTimeout(function(){
+      fetch(location.pathname+'?t='+Date.now(),{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
+        var m=t.match(/id="stamp">([^<]*)</);
+        if(m&&m[1]!==oldStamp){location.reload()}else{waitForNewPage(oldStamp,tries+1)}
+      }).catch(function(){waitForNewPage(oldStamp,tries+1)});
+    },15000);
+  }
+  window.forgetToken=function(){try{localStorage.removeItem(KEY)}catch(e){}say('Token forgotten.')};
+  window.runScript=function(){
+    var tok=null;try{tok=localStorage.getItem(KEY)}catch(e){}
+    if(!tok){
+      tok=prompt('Paste your GitHub token. It is saved only on this device.');
+      if(!tok){return}
+      tok=tok.trim();
+      try{localStorage.setItem(KEY,tok)}catch(e){}
+    }
+    say('Starting...');
+    var oldStamp=document.getElementById('stamp').textContent;
+    dispatch(tok,'main').then(function(r){
+      if(r.status===422){return dispatch(tok,'master')}
+      return r;
+    }).then(function(r){
+      if(r.status===204){say('Started. This takes about 4 minutes; the page reloads itself when it is ready.');waitForNewPage(oldStamp,0)}
+      else if(r.status===401||r.status===403||r.status===404){
+        try{localStorage.removeItem(KEY)}catch(e){}
+        say('GitHub refused the token ('+r.status+'). Check it can run Actions on this repo, then tap again.');
+      }else{say('Something went wrong ('+r.status+').')}
+    }).catch(function(){say('Could not reach GitHub.')});
+  };
+})();
 function done(){var b=document.getElementById('btn');b.textContent='Copied!';setTimeout(function(){b.textContent='Copy for notepad'},1500)}
 function copyText(){
   var el=document.getElementById('out');
