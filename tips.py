@@ -1694,7 +1694,7 @@ function copyText(){
   }
   if(navigator.clipboard&&window.ClipboardItem&&window.isSecureContext){
     navigator.clipboard.write([new ClipboardItem({
-      'text/html':new Blob(['<html><body><div>'+el.innerHTML+'</div></body></html>'],{type:'text/html'}),
+      'text/html':new Blob(['<html><body><div style="font-family:Arial,sans-serif;white-space:pre-wrap;">' + el.innerHTML + '</div></body></html>'],{type:'text/html'}),
       'text/plain':new Blob([el.innerText],{type:'text/plain'})})]).then(done,fallback);
   }else{fallback()}
 }
