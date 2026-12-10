@@ -22,7 +22,7 @@ from bs4 import BeautifulSoup
 
 # ----------------------------- settings you can change -----------------------
 MIN_SOURCES = 2        # a pick must be on at least this many different sites
-MIN_PUNTHUB_TIPS = 7   # Punt Hub only counts a runner with at least this many tips
+MIN_PUNTHUB_TIPS = 6   # Punt Hub only counts a runner with at least this many tips
 MIN_FORMPICKS_SCORE = 75   # FormPicks only counts a top pick with at least this score
 # -----------------------------------------------------------------------------
 
@@ -42,8 +42,8 @@ TRACK_ALIASES = {
     "Sandown-Hillside": "Sandown",
 }
 SITE_NAMES = {
-    "onthepunt.co.nz": "On The Punt",
     "mrtab.com.au": "Mr Tab",
+    "onthepunt.co.nz": "On The Punt",
     "justhorseracing.com.au": "Just Horse Racing",
     "punthub.com.au": "Punt Hub",
     "formpicks.com": "FormPicks",
@@ -1694,7 +1694,7 @@ function copyText(){
   }
   if(navigator.clipboard&&window.ClipboardItem&&window.isSecureContext){
     navigator.clipboard.write([new ClipboardItem({
-      'text/html':new Blob([el.innerHTML],{type:'text/html'}),
+      'text/html':new Blob(['<html><body><div>'+el.innerHTML+'</div></body></html>'],{type:'text/html'}),
       'text/plain':new Blob([el.innerText],{type:'text/plain'})})]).then(done,fallback);
   }else{fallback()}
 }
