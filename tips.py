@@ -40,6 +40,8 @@ TRACK_ALIASES = {
     "Beaumont": "Newcastle",
     "Sandown-Lakeside": "Sandown",
     "Sandown-Hillside": "Sandown",
+    "Tab Park Gold Coast": "Gold Coast",
+    "Fannie Bay": "Darwin",
 }
 SITE_NAMES = {
     "mrtab.com.au": "Mr Tab",
@@ -77,6 +79,7 @@ class Tip:
     tag: str = ""    # "mt" / "ph": always show this pick, with the tag after it
     day: int = 0     # 0 = today, 1 = tomorrow
     jhr: str = ""    # Just Horse Racing: "best" (Best Bet) or "next" (Next Best)
+    jhr_danger: bool = False # Just Horse Racing: True if the pick is a Danger selection
 
 
 # ----------------------------- small helpers ---------------------------------
@@ -366,12 +369,12 @@ def load_schedule():
             line,
             re.I
         )
-
         if old and i > 0:
             track = lines[i - 1]
             kind = old.group(2).lower()
 
             if kind == "thoroughbred":
+                track = ALIAS_NORM.get(norm(track), track)
                 tracks[norm(track)] = track
 
             i += 1
@@ -388,6 +391,7 @@ def load_schedule():
             kind = lines[i + 2].lower()
 
             if kind == "thoroughbred":
+                track = ALIAS_NORM.get(norm(track), track)
                 tracks[norm(track)] = track
 
             i += 3
@@ -1314,21 +1318,45 @@ def parse_jhr(url, today, tracks, times):
             path_parts[path_parts.index("tips") + 1]
             if "tips" in path_parts else "jhr-article"
         )
-
+        
         page = fetch(link).text
+
+        article_soup = BeautifulSoup(page, "html.parser")
+
+        # Identify the meeting from the article title rather than its URL slug.
+        article_title = (
+            article_soup.title.get_text(" ", strip=True)
+            if article_soup.title else ""
+        )
+
+        meeting_match = re.search(
+            r"[–—-]\s*(.+?)\s+races?\s+"
+            r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b",
+            article_title,
+            re.I
+        )
+
+        if meeting_match:
+            track_name = meeting_match.group(1).strip()
+        else:
+            # Retain the original slug-based fallback.
+            track_slug = re.sub(r"-horse-racing.*$", "", slug)
+            track_name = track_slug.replace("-", " ")
+
+        track = canon_track(track_name, tracks)
+
+        # Include the actual meeting in the debug filename.
+        safe_track = re.sub(r"[^a-z0-9]+", "-", track_name.lower()).strip("-")
+        debug_name = f"justhorseracing_{safe_track}.html"
 
         if n == 0:
             save_debug("justhorseracing_sample.html", page)
 
-        debug_name = f"justhorseracing_{slug[:50]}.html"
         save_debug(debug_name, page)
-
-        track_slug = re.sub(r"-horse-racing.*$", "", slug)
-        track = canon_track(track_slug.replace("-", " "), tracks)
 
         lines = [
             line.strip()
-            for line in BeautifulSoup(page, "html.parser").get_text("\n").split("\n")
+            for line in article_soup.get_text("\n").split("\n")
             if line.strip()
         ]
 
@@ -1433,7 +1461,8 @@ def parse_jhr(url, today, tracks, times):
                                         nice(horse),
                                         "Just Horse Racing",
                                         pick.group(1),
-                                        day=day
+                                        day=day,
+                                        jhr_danger=(selection_type == "danger")
                                     )
                                 )
 
@@ -1903,10 +1932,10 @@ def find_common(tips, times, tracks):
             # Underline only Mr Tab Best Bets / Punt Hub Best of the Day picks
             # that are absent from Just Horse Racing for the same track and race.
             "underline": (
-                any((t.source == "Mr Tab" and t.tag == "mt") or
-                    (t.source == "Punt Hub" and t.tag == "ph") for t in ts)
+                any(not t.jhr for t in ts)
                 and not appears_in_jhr(tk, race, horse_key)
             ),
+            "italic": any(t.jhr_danger for t in ts),
         })
     first = {}
     for c in common:
@@ -1958,10 +1987,13 @@ def format_output(common, markup=False):
                     tag = (" " + " ".join(c["tags"])) if c["tags"] else ""
                     pick = esc(f"{num}{c['horse']}{tag}")
 
-                    if markup and c["bold"]:
-                        pick = f"<b>{pick}</b>"
-                    elif markup and c["underline"]:
-                        pick = f"<u>{pick}</u>"
+                    if markup:
+                        if c.get("italic", False):
+                            pick = f"<i>{pick}</i>"
+                        if c["underline"]:
+                            pick = f"<u>{pick}</u>"
+                        if c["bold"]:
+                            pick = f"<b>{pick}</b>"
 
                     picks.append(pick)
 
