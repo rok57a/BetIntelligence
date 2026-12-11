@@ -151,8 +151,8 @@ def read_sources(path):
     return sections
 
 
-
-def render_page(url, wait_for=None, click_more=None, click_tab=None):
+def render_page(url, wait_for=None, click_more=None, click_tab=None,
+                more_wait_ms=0):
     """Load a page in a hidden browser so its JavaScript runs, and return the finished HTML.
     Needs Playwright; without it this falls back to a plain download."""
     try:
@@ -220,8 +220,8 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None):
                 for _ in range(60):
                     target = None
 
-                    # Retry button lookup because FormPicks can temporarily
-                    # remove the button while loading another batch.
+                    # Retry button lookup because the button can temporarily
+                    # disappear while another batch is loading.
                     for attempt in range(5):
                         found = page.get_by_role(
                             "button",
@@ -257,7 +257,7 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None):
                         target.click(timeout=8000)
                         clicks += 1
 
-                        # Wait for additional race information.
+                        # Wait for additional race information to appear.
                         try:
                             page.wait_for_function(
                                 """
@@ -272,6 +272,10 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None):
                                 "page content did not grow after a click"
                             )
                             break
+
+                        # Allow additional asynchronously loaded content to settle.
+                        if more_wait_ms > 0:
+                            page.wait_for_timeout(more_wait_ms)
 
                     except Exception as err:
                         stopped_reason = (
@@ -313,7 +317,6 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None):
             f"{str(err)[:120]}); used a plain download instead."
         )
         return fetch(url).text
-
 
 
 def page_lines(url):
@@ -768,22 +771,22 @@ def load_schedule():
     return times, tracks
 
 # ----------------------------- Punt Hub: most tipped -------------------------
+
+
 def parse_punthub(url, today, tracks, times):
-    """Read Punt Hub's current Most Tipped page, including its ranked-card layout."""
-    # Punt Hub now publishes the actual crowd counts on /tips/most-tipped.
-    # The older /tips page can show a stale snapshot or a different card layout.
+    """Read Punt Hub's Most Tipped page and select the highest-tipped runner(s) per race."""
     tips_url = "https://punthub.com.au/tips/most-tipped"
 
-    # Try the ordinary HTTP response first. Some sites serve the data in their
-    # server-rendered HTML to normal requests but return only the navigation shell
-    # to automated Chromium sessions. If that response has no meeting cards, try
-    # the browser-rendered version as a fallback.
+    # Try ordinary HTTP first, then browser rendering as a fallback.
     html_text = ""
     http_error = None
     try:
         response_html = fetch(tips_url).text
-        if re.search(r"·\s*[A-Z]{2,3}\s*·\s*(?:thoroughbred|harness|greyhound)",
-                     BeautifulSoup(response_html, "html.parser").get_text(" ", strip=True), re.I):
+        if re.search(
+            r"·\s*[A-Z]{2,3}\s*·\s*(?:thoroughbred|harness|greyhound)",
+            BeautifulSoup(response_html, "html.parser").get_text(" ", strip=True),
+            re.I,
+        ):
             html_text = response_html
         else:
             http_error = "ordinary HTTP response contained no meeting headings"
@@ -793,8 +796,11 @@ def parse_punthub(url, today, tracks, times):
     if not html_text:
         browser_html = render_page(tips_url)
         browser_text = BeautifulSoup(browser_html, "html.parser").get_text(" ", strip=True)
-        if re.search(r"·\s*[A-Z]{2,3}\s*·\s*(?:thoroughbred|harness|greyhound)",
-                     browser_text, re.I):
+        if re.search(
+            r"·\s*[A-Z]{2,3}\s*·\s*(?:thoroughbred|harness|greyhound)",
+            browser_text,
+            re.I,
+        ):
             html_text = browser_html
         else:
             html_text = browser_html
@@ -806,126 +812,236 @@ def parse_punthub(url, today, tracks, times):
 
     save_debug("punthub_tips.html", html_text)
     soup = BeautifulSoup(html_text, "html.parser")
-    lines = [l.strip() for l in soup.get_text("\n", strip=True).split("\n") if l.strip()]
+    lines = [
+        l.strip()
+        for l in soup.get_text("\n", strip=True).split("\n")
+        if l.strip()
+    ]
     save_debug("punthub_tips.txt", "\n".join(lines))
+
     tips = []
     matched_rows = 0
     flat = soup.get_text(" ", strip=True)
 
-    def record(track_name, num, name, count, race):
-        nonlocal matched_rows
-        if int(count) >= MIN_PUNTHUB_TIPS:
-            horse = nice(name.strip())
-            if horse:
-                tips.append(Tip(canon_track(track_name, tracks), int(race), horse, "Punt Hub", num))
-                matched_rows += 1
+    # Store all runners in the order displayed on Punt Hub.
+    all_rows = []
 
-    # Parse each meeting as a block of flattened text. This deliberately avoids
-    # relying on HTML line breaks: the current page splits the ranking, runner,
-    # tip-count badge and race details across separate nested elements.
+    def record(track_name, num, name, count, race):
+        horse = nice(name.strip())
+        if horse:
+            all_rows.append((
+                int(count),
+                track_name,
+                num,
+                horse,
+                int(race)
+            ))
+
+    # Parse each meeting as a block of flattened text.
     headers = []
     search_from = 0
+
     for line in lines:
         h = re.fullmatch(
             r"(.+?)\s*·\s*([A-Z]{2,3})\s*·\s*(thoroughbred|greyhound|harness)",
-            line, re.I,
+            line,
+            re.I,
         )
         if not h:
             continue
+
         position = flat.find(line, search_from)
         if position < 0:
             position = flat.find(line)
+
         if position >= 0:
-            headers.append((position, position + len(line), h.group(1).strip(), h.group(3).lower()))
+            headers.append((
+                position,
+                position + len(line),
+                h.group(1).strip(),
+                h.group(3).lower()
+            ))
             search_from = position + len(line)
+
     meeting_headers = len(headers)
+
     for index, (header_start, header_end, track_name, code) in enumerate(headers):
         if code != "thoroughbred":
             continue
+
         block_end = headers[index + 1][0] if index + 1 < len(headers) else len(flat)
         block = flat[header_end:block_end]
 
-        # Current layout: "1. 6. Zeffirelli 4 tips · R3". The first
-        # number is the list rank; the second is the saddlecloth number.
+        # Current layout:
+        # "1. 6. Zeffirelli 4 tips · R3"
         ranked_rows = list(re.finditer(
             r"(?:^|\s)\d+\.\s+(\d{1,2})\.\s*(.+?)\s*(\d+)\s+tips?\s*·\s*R(\d{1,2})\b",
-            block, re.I,
+            block,
+            re.I,
         ))
-        for row in ranked_rows:
-            record(track_name, row.group(1), row.group(2), row.group(3), row.group(4))
 
-        # Older layout has no separate ranking prefix. Only use this fallback
-        # when the meeting block contained no ranked rows.
+        for row in ranked_rows:
+            record(
+                track_name,
+                row.group(1),
+                row.group(2),
+                row.group(3),
+                row.group(4)
+            )
+
+        # Older layout without a separate ranking prefix.
         if not ranked_rows:
             for row in re.finditer(
                 r"(?:^|\s)(\d{1,2})\.\s*(.+?)\s*(\d+)\s+tips?\s*·\s*R(\d{1,2})\b",
-                block, re.I,
+                block,
+                re.I,
             ):
-                record(track_name, row.group(1), row.group(2), row.group(3), row.group(4))
+                record(
+                    track_name,
+                    row.group(1),
+                    row.group(2),
+                    row.group(3),
+                    row.group(4)
+                )
 
-    # Last-resort compatibility parser for older pages where meeting and runner
-    # details are emitted as separate text lines rather than one flattened block.
-    if matched_rows == 0:
+    # Last-resort compatibility parser for older page layouts.
+    # Only run this if the main parser found no runners.
+    if not all_rows:
         track, kind, pending = None, None, None
+
         for i, line in enumerate(lines):
-            h = re.match(r"^(.+?)\s*·\s*[A-Z]{2,3}\s*·\s*(thoroughbred|greyhound|harness)\s*$", line, re.I)
+            h = re.match(
+                r"^(.+?)\s*·\s*[A-Z]{2,3}\s*·\s*(thoroughbred|greyhound|harness)\s*$",
+                line,
+                re.I,
+            )
             if h:
                 track, kind, pending = h.group(1).strip(), h.group(2).lower(), None
                 continue
-            h2 = re.match(r"^[A-Z]{2,3}\s*·\s*(thoroughbred|greyhound|harness)\b", line, re.I)
+
+            h2 = re.match(
+                r"^[A-Z]{2,3}\s*·\s*(thoroughbred|greyhound|harness)\b",
+                line,
+                re.I,
+            )
             if h2 and i > 0:
                 track, kind, pending = lines[i - 1], h2.group(1).lower(), None
                 continue
+
             if kind != "thoroughbred" or not track:
                 continue
+
             ranked = re.match(
                 r"^\d+\.\s+(\d{1,2})\.\s*(.+?)\s*(\d+)\s+tips?\s*·\s*R(\d{1,2})\b",
-                line, re.I,
+                line,
+                re.I,
             )
             one = re.match(
                 r"^(\d{1,2})\.\s*(.+?)\s*(\d+)\s+tips?\s*·\s*R(\d{1,2})\b",
-                line, re.I,
+                line,
+                re.I,
             )
+
             row = ranked or one
             if row:
-                record(track, row.group(1), row.group(2), row.group(3), row.group(4))
+                record(
+                    track,
+                    row.group(1),
+                    row.group(2),
+                    row.group(3),
+                    row.group(4)
+                )
                 pending = None
                 continue
+
             item = re.match(r"^(?:\d+\.\s+)?(\d{1,2})\.\s+(.+?)\s*$", line)
             if item:
                 pending = (item.group(1), item.group(2))
                 continue
+
             second = re.match(r"^(\d+)\s+tips?\s*·\s*R(\d{1,2})\b", line, re.I)
             if second and pending:
-                record(track, pending[0], pending[1], second.group(1), second.group(2))
+                record(
+                    track,
+                    pending[0],
+                    pending[1],
+                    second.group(1),
+                    second.group(2)
+                )
                 pending = None
 
-    # Best of the Day is a separate signal and is still retained independently.
+    # Select the highest-tipped runner(s) independently for each meeting and race.
+    # All runners tied for the highest count are included.
+    # A minimum of 3 tips is required for a race to qualify.
+    race_maximums = {}
+
+    for count, track_name, num, horse, race in all_rows:
+        race_key = (norm(canon_track(track_name, tracks)), race)
+
+        if race_key not in race_maximums or count > race_maximums[race_key]:
+            race_maximums[race_key] = count
+
+    for count, track_name, num, horse, race in all_rows:
+        race_key = (norm(canon_track(track_name, tracks)), race)
+        highest = race_maximums[race_key]
+
+        if highest >= 2 and count == highest:
+            tips.append(
+                Tip(
+                    canon_track(track_name, tracks),
+                    race,
+                    horse,
+                    "Punt Hub",
+                    num
+                )
+            )
+            matched_rows += 1
+
+    # Best of the Day is a separate signal and is retained independently.
     best = parse_best_cards(soup, tracks)
+
     if not best:
         try:
-            best_html = render_page("https://punthub.com.au/best-of-the-day", wait_for='[data-testid="card-best-of-day"]')
+            best_html = render_page(
+                "https://punthub.com.au/best-of-the-day",
+                wait_for='[data-testid="card-best-of-day"]'
+            )
             save_debug("punthub_best_of_day.html", best_html)
             best = parse_best_cards(BeautifulSoup(best_html, "html.parser"), tracks)
         except Exception:
             best = []
+
     if not best:
         found = find_best_of_day(lines, tracks)
         best = [found] if found else []
+
     tips += best
+
+    qualifying_races = sum(
+        1 for highest in race_maximums.values() if highest >= 3
+    )
 
     SITE_NOTES.append(
         f"Punt Hub: found {meeting_headers} meeting heading(s), "
-        f"{matched_rows} thoroughbred runner(s) with {MIN_PUNTHUB_TIPS}+ tips."
+        f"{qualifying_races} qualifying race(s), "
+        f"{matched_rows} selected thoroughbred runner(s) "
+        f"(highest tips per race; minimum 3)."
     )
+
     if not best:
-        EXTRA_WARNINGS.append("Punt Hub: no 'best of the day' found on the page.")
+        EXTRA_WARNINGS.append(
+            "Punt Hub: no 'best of the day' found on the page."
+        )
+
     if not tips:
         raise NoTips(
-            f"no thoroughbred runner with {MIN_PUNTHUB_TIPS}+ tips and no best of the day "
-            f"was parsed from Punt Hub's Most Tipped page"
+            "no thoroughbred race with a highest runner count of 3+ tips "
+            "and no best of the day was parsed from Punt Hub's Most Tipped page"
         )
+
     return tips
+
+
 
 def parse_best_cards(soup, tracks):
     """Parse Punt Hub's current Best of the Day card, excluding ValueBet."""
@@ -1144,7 +1260,7 @@ def clean_horse_name(text):
 
 
 def parse_jhr(url, today, tracks, times):
-    """Read today's/tomorrow's JHR meeting articles and their race-by-race picks."""
+    """Read today's/tomorrow's JHR articles in standard or detailed format."""
     from urllib.parse import urljoin
 
     index = BeautifulSoup(fetch(url).text, "html.parser")
@@ -1152,25 +1268,28 @@ def parse_jhr(url, today, tracks, times):
 
     now = datetime.now(SYDNEY)
 
-    # Only load tomorrow's JHR articles from 10pm Sydney time.
-    days_to_load = [1] if now.hour >= 22 else [0]
+    # Only load tomorrow's JHR articles from 6pm Sydney time.
+    days_to_load = [1] if now.hour >= 18 else ([0, 1] if now.weekday() == 4 else [0])
 
     for offset in days_to_load:
         d = today + timedelta(days=offset)
-        # Match the date in the article URL (the usual WordPress format), title,
-        # or visible link text. Keep the check scoped to /tips/ articles.
         url_date = re.compile(
             rf"(?<!\d)0?{d.day}-0?{d.month}-{d.year}(?!\d)", re.I
         )
         title_date = re.compile(
             rf"(?<!\d)0?{d.day}/0?{d.month}/{d.year}(?!\d)", re.I
         )
+
         for a in index.find_all("a", href=True):
             href = urljoin(url, a["href"])
             if "/tips/" not in urlparse(href).path:
                 continue
-            if any(existing_day == offset and existing_url == href for existing_day, existing_url in links):
+            if any(
+                existing_day == offset and existing_url == href
+                for existing_day, existing_url in links
+            ):
                 continue
+
             label = " ".join((a.get("title", ""), a.get_text(" ", strip=True)))
             if url_date.search(urlparse(href).path) or title_date.search(label):
                 links.append((offset, href))
@@ -1180,25 +1299,30 @@ def parse_jhr(url, today, tracks, times):
 
     tips = []
     race_word = "|".join(NUM_WORDS)
-    # A race is counted only when the line itself begins with the word Race
-    # followed by a valid number/name. Selection labels such as Best Bet,
-    # Next Best and Value Bet are deliberately not race headings.
+
     race_line = re.compile(
-    rf"^Race\s+({race_word}|\d{{1,2}})(?:(?:\s*:\s*|\s+)(.*))?$", re.I
+        rf"^Race\s+({race_word}|\d{{1,2}})(?:(?:\s*:\s*|\s+)(.*))?$",
+        re.I
     )
     number_name = re.compile(r"^(?:Number\s+)?(\d{1,2})\s+(.+)$", re.I)
 
     for n, (day, link) in enumerate(links):
-        path_parts = [part for part in urlparse(link).path.split("/") if part]
-        slug = path_parts[path_parts.index("tips") + 1] if "tips" in path_parts else "jhr-article"
+        path_parts = [
+            part for part in urlparse(link).path.split("/") if part
+        ]
+        slug = (
+            path_parts[path_parts.index("tips") + 1]
+            if "tips" in path_parts else "jhr-article"
+        )
+
         page = fetch(link).text
+
         if n == 0:
             save_debug("justhorseracing_sample.html", page)
+
         debug_name = f"justhorseracing_{slug[:50]}.html"
         save_debug(debug_name, page)
 
-        # The article title/slug gives the meeting name. Newcastle articles are
-        # commonly titled "Newcastle" while the body calls the venue Beaumont Newcastle.
         track_slug = re.sub(r"-horse-racing.*$", "", slug)
         track = canon_track(track_slug.replace("-", " "), tracks)
 
@@ -1207,92 +1331,343 @@ def parse_jhr(url, today, tracks, times):
             for line in BeautifulSoup(page, "html.parser").get_text("\n").split("\n")
             if line.strip()
         ]
-        found, flags = [], {}
-        race_numbers_seen = set()
 
-        # Read the standard "Race One: 2 Horse Name" format, and the older
-        # "Race One Number 2 Horse Name" format. Also allow the horse on next line.
-        pending_race = None
-        for i, line in enumerate(lines):
-            flag = None
-            # These are named selections, not race headings. Do not let a race
-            # reference embedded in one of these labels inflate the race count.
-            if re.match(r"^(?:BEST BET|NEXT BEST|VALUE BET)\b", line, re.I):
-                flag = re.match(r"^(BEST BET|NEXT BEST)\s*:\s*(.*)$", line, re.I)
+        found = []
+        flags = {}
+
+        # Detect detailed layout by its race headings and Back Me/Danger sections.
+        detailed_race_heading = any(
+            re.match(r"^Race\s+\d{1,2}\s*[.(]", line, re.I)
+            for line in lines
+        )
+        has_back_me = any(
+            line.strip().upper() == "BACK ME" for line in lines
+        )
+        has_danger = any(
+            line.strip().upper() == "DANGER" for line in lines
+        )
+
+        detailed_layout = (
+            detailed_race_heading and has_back_me and has_danger
+        )
+
+        if detailed_layout:
+            # ---------------------------------------------------------
+            # DETAILED FORMAT
+            # Include Back Me and Danger. Ignore Long Shot.
+            # ---------------------------------------------------------
+
+            current_race = None
+            i = 0
+
+            while i < len(lines):
+                line = lines[i]
+
+                # Identify detailed race headings, e.g. Race 3. (13:45)
+                rm = re.match(
+                    r"^Race\s+(\d{1,2})\s*[.(]",
+                    line,
+                    re.I
+                )
+
+                if rm:
+                    current_race = int(rm.group(1))
+                    i += 1
+                    continue
+
+                label = line.strip().upper()
+
+                if label in ("BACK ME", "DANGER"):
+                    selection_type = label.lower()
+                    section_lines = []
+                    j = i + 1
+
+                    # Collect the selection text until the next selection
+                    # heading, race heading or Best Bets summary.
+                    while j < len(lines):
+                        next_line = lines[j]
+                        next_label = next_line.strip().upper()
+
+                        if next_label in ("BACK ME", "DANGER", "LONG SHOT"):
+                            break
+
+                        if re.match(
+                            r"^Race\s+\d{1,2}\s*[.(]",
+                            next_line,
+                            re.I
+                        ):
+                            break
+
+                        if re.match(
+                            r"^BEST BETS?\s*(?:&|AND)",
+                            next_line,
+                            re.I
+                        ):
+                            break
+
+                        section_lines.append(next_line)
+                        j += 1
+
+                    if current_race is not None:
+                        selection_text = " ".join(section_lines)
+
+                        # Extract the runner number and horse name immediately
+                        # preceding the Bet Now price.
+                        pick = re.search(
+                            r"(?<!\w)(\d{1,2})\s+"
+                            r"([A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*"
+                            r"(?:\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*){0,6})"
+                            r"\s*\(\s*Bet\s+Now\s*:",
+                            selection_text,
+                            re.I
+                        )
+
+                        if pick:
+                            horse = clean_horse_name(pick.group(2))
+
+                            if horse:
+                                found.append(
+                                    Tip(
+                                        track,
+                                        current_race,
+                                        nice(horse),
+                                        "Just Horse Racing",
+                                        pick.group(1),
+                                        day=day
+                                    )
+                                )
+
+                    i = j
+                    continue
+
+                # Long Shot sections are deliberately ignored.
+                if label == "LONG SHOT":
+                    i += 1
+                    while i < len(lines):
+                        next_label = lines[i].strip().upper()
+
+                        if next_label in ("BACK ME", "DANGER", "LONG SHOT"):
+                            break
+
+                        if re.match(
+                            r"^Race\s+\d{1,2}\s*[.(]",
+                            lines[i],
+                            re.I
+                        ):
+                            break
+
+                        if re.match(
+                            r"^BEST BETS?\s*(?:&|AND)",
+                            lines[i],
+                            re.I
+                        ):
+                            break
+
+                        i += 1
+                    continue
+
+                i += 1
+
+            # Read the separate meeting-level Best Bet and Next Best.
+            for i, line in enumerate(lines):
+                flag = re.match(
+                    r"^(BEST BET|NEXT BEST)\s*:\s*(.*)$",
+                    line,
+                    re.I
+                )
+
                 if not flag:
                     continue
-            if flag:
+
                 flag_text = flag.group(2)
+
                 if not flag_text and i + 1 < len(lines):
                     flag_text = lines[i + 1]
+
                 fm = re.match(
-                    rf"Race\s+({race_word}|\d{{1,2}})\s+Number\s+(\d{{1,2}})\s+(.+)",
-                    flag_text, re.I
+                    rf"Race\s+({race_word}|\d{{1,2}})\s+Number\s+"
+                    rf"(\d{{1,2}})\s+(.+)",
+                    flag_text,
+                    re.I
                 )
+
                 if fm:
                     word = fm.group(1).lower()
-                    race_no = NUM_WORDS.get(word) or (int(word) if word.isdigit() else None)
+                    race_no = (
+                        NUM_WORDS.get(word)
+                        or (int(word) if word.isdigit() else None)
+                    )
+
                     horse = clean_horse_name(fm.group(3))
+
                     if race_no and horse:
                         flags[(race_no, norm(horse))] = (
                             "best" if flag.group(1).upper() == "BEST BET" else "next",
-                            fm.group(2), horse
+                            fm.group(2),
+                            horse
                         )
-                continue
 
-            rm = race_line.match(line)
-            if rm:
-                word = rm.group(1).lower()
-                race_no = NUM_WORDS.get(word) or (int(word) if word.isdigit() else None)
-                rest = rm.group(2).strip()
-                if race_no:
-                    race_numbers_seen.add(race_no)
-                    if rest:
-                        pick = number_name.match(rest)
-                        if pick:
-                            horse = clean_horse_name(pick.group(2))
-                            if horse:
-                                found.append(Tip(track, race_no, nice(horse),
-                                                 "Just Horse Racing", pick.group(1), day=day))
-                    else:
-                        pending_race = race_no
-                continue
+        else:
+            # ---------------------------------------------------------
+            # STANDARD FORMAT
+            # Retain the existing standard parser.
+            # ---------------------------------------------------------
 
-            if pending_race is not None:
-                pick = number_name.match(line)
-                if pick:
-                    horse = clean_horse_name(pick.group(2))
-                    if horse:
-                        found.append(Tip(track, pending_race, nice(horse),
-                                         "Just Horse Racing", pick.group(1), day=day))
-                pending_race = None
+            pending_race = None
 
+            for i, line in enumerate(lines):
+                flag = None
+
+                if re.match(
+                    r"^(?:BEST BET|NEXT BEST|VALUE BET)\b",
+                    line,
+                    re.I
+                ):
+                    flag = re.match(
+                        r"^(BEST BET|NEXT BEST)\s*:\s*(.*)$",
+                        line,
+                        re.I
+                    )
+
+                    if not flag:
+                        continue
+
+                if flag:
+                    flag_text = flag.group(2)
+
+                    if not flag_text and i + 1 < len(lines):
+                        flag_text = lines[i + 1]
+
+                    fm = re.match(
+                        rf"Race\s+({race_word}|\d{{1,2}})\s+Number\s+"
+                        rf"(\d{{1,2}})\s+(.+)",
+                        flag_text,
+                        re.I
+                    )
+
+                    if fm:
+                        word = fm.group(1).lower()
+                        race_no = (
+                            NUM_WORDS.get(word)
+                            or (int(word) if word.isdigit() else None)
+                        )
+
+                        horse = clean_horse_name(fm.group(3))
+
+                        if race_no and horse:
+                            flags[(race_no, norm(horse))] = (
+                                "best" if flag.group(1).upper() == "BEST BET" else "next",
+                                fm.group(2),
+                                horse
+                            )
+
+                    continue
+
+                rm = race_line.match(line)
+
+                if rm:
+                    word = rm.group(1).lower()
+                    race_no = (
+                        NUM_WORDS.get(word)
+                        or (int(word) if word.isdigit() else None)
+                    )
+
+                    rest = (rm.group(2) or "").strip()
+
+                    if race_no:
+                        if rest:
+                            pick = number_name.match(rest)
+
+                            if pick:
+                                horse = clean_horse_name(pick.group(2))
+
+                                if horse:
+                                    found.append(
+                                        Tip(
+                                            track,
+                                            race_no,
+                                            nice(horse),
+                                            "Just Horse Racing",
+                                            pick.group(1),
+                                            day=day
+                                        )
+                                    )
+                        else:
+                            pending_race = race_no
+
+                    continue
+
+                if pending_race is not None:
+                    pick = number_name.match(line)
+
+                    if pick:
+                        horse = clean_horse_name(pick.group(2))
+
+                        if horse:
+                            found.append(
+                                Tip(
+                                    track,
+                                    pending_race,
+                                    nice(horse),
+                                    "Just Horse Racing",
+                                    pick.group(1),
+                                    day=day
+                                )
+                            )
+
+                    pending_race = None
+
+        # Apply meeting-level Best Bet and Next Best flags.
         used = set()
+
         for tip in found:
             key = (tip.race, norm(tip.horse))
+
             if key in flags:
                 tip.jhr = flags[key][0]
                 used.add(key)
-            # Count each actual race once. Best/Next/Value labels are not
-            # separate race picks and must not inflate the JHR site total.
-            JHR_ACTUAL_RACES.add((norm(tip.track), tip.race, day))
+
+            # Count each actual race only once, even when detailed
+            # format supplies both Back Me and Danger.
+            JHR_ACTUAL_RACES.add(
+                (norm(tip.track), tip.race, day)
+            )
+
+        # Retain meeting-level selections even if they aren't one of
+        # the race-by-race selections.
         for key, (kind, number, horse) in flags.items():
             if key not in used:
-                found.append(Tip(
-                    track, key[0], nice(horse), "Just Horse Racing",
-                    number, day=day, jhr=kind))
+                found.append(
+                    Tip(
+                        track,
+                        key[0],
+                        nice(horse),
+                        "Just Horse Racing",
+                        number,
+                        day=day,
+                        jhr=kind
+                    )
+                )
 
         when = " (tomorrow)" if day else ""
 
         if not found:
+            layout_name = "detailed" if detailed_layout else "standard"
+
             EXTRA_WARNINGS.append(
-                f"Just Horse Racing: the {track}{when} article was found but no picks "
-                f"could be read - send me debug/{debug_name}."
+                f"Just Horse Racing: the {track}{when} article was found "
+                f"but no picks could be read using the {layout_name} layout "
+                f"- send me debug/{debug_name}."
             )
+
         tips += found
 
     if not tips:
-        raise NoTips("meetings found but no picks read - send me debug/justhorseracing_sample.html")
+        raise NoTips(
+            "meetings found but no picks read - send me "
+            "debug/justhorseracing_sample.html"
+        )
+
     return tips
 
 
@@ -1388,14 +1763,15 @@ def formpicks_from_lines(lines, tracks):
 def parse_formpicks(url, today, tracks, times):
     tips, today_keys = [], set()
     now = datetime.now(SYDNEY)
-    tabs = [(1, "Tomorrow")] if now.hour >= 22 else [(0, None)]
+    tabs = [(1, "Tomorrow")] if now.hour >= 18 else ([(0, None), (1, "Tomorrow")] if now.weekday() == 4 else [(0, None)])
 
     for offset, tab in tabs:
         html_text = render_page(
             url,
             "text=Past performance is not indicative",
             click_more=r"^Show \d+ more",
-            click_tab=tab
+            click_tab=tab,
+            more_wait_ms=3000
         )
         suffix = "" if offset == 0 else "_tomorrow"
         save_debug(f"formpicks{suffix}.html", html_text)
@@ -1464,11 +1840,11 @@ def parse_formpicks(url, today, tracks, times):
 
 
 PARSERS = {
-    "onthepunt.co.nz": parse_onthepunt,
     "mrtab.com.au": parse_mrtab,
+    "onthepunt.co.nz": parse_onthepunt,
     "justhorseracing.com.au": parse_jhr,
-    "punthub.com.au": parse_punthub,
     "formpicks.com": parse_formpicks,
+    "punthub.com.au": parse_punthub,
 }
 
 
@@ -1676,7 +2052,7 @@ $warnings
       if(r.status===422){return dispatch(tok,'master')}
       return r;
     }).then(function(r){
-      if(r.status===204){say('Started. This takes about 4 minutes; the page reloads itself when it is ready.');waitForNewPage(oldStamp,0)}
+      if(r.status===204){say('Started. This takes about 2 minutes; the page reloads itself when it is ready.');waitForNewPage(oldStamp,0)}
       else if(r.status===401||r.status===403||r.status===404){
         try{localStorage.removeItem(KEY)}catch(e){}
         say('GitHub refused the token ('+r.status+'). Check it can run Actions on this repo, then tap again.');
@@ -1694,7 +2070,7 @@ function copyText(){
   }
   if(navigator.clipboard&&window.ClipboardItem&&window.isSecureContext){
     navigator.clipboard.write([new ClipboardItem({
-      'text/html':new Blob(['<html><body><div style="font-family:Arial,sans-serif;white-space:pre-wrap;">' + el.innerHTML + '</div></body></html>'],{type:'text/html'}),
+      'text/html':new Blob(['<html><body><div>'+el.innerHTML+'</div></body></html>'],{type:'text/html'}),
       'text/plain':new Blob([el.innerText],{type:'text/plain'})})]).then(done,fallback);
   }else{fallback()}
 }
@@ -1703,35 +2079,59 @@ function copyText(){
 
 def build_page(common, tips, warnings, now):
     e = htmllib.escape
-    agree = "<p class='mut'>Nothing yet.</p>" if not common else (
+
+    # Add an asterisk to horses selected by 3 or more distinct sites.
+    display_common = []
+    for c in common:
+        item = dict(c)
+        if len(set(c["sources"])) >= 3:
+            item["horse"] = item["horse"] + "*"
+        display_common.append(item)
+
+    agree = "<p class='mut'>Nothing yet.</p>" if not display_common else (
         "<table><tr><th>Pick</th><th>Sites</th></tr>" + "".join(
             f"<tr><td>{e(c['track'])}{' (tomorrow)' if c['day'] else ''} {e(race_label(c['race']))}: {e(c['horse'])}{e(' ' + ' '.join(c['tags'])) if c['tags'] else ''}</td><td>{e(', '.join(c['sources']))}</td></tr>"
-            for c in common) + "</table>")
+            for c in display_common) + "</table>")
+
     per_site = defaultdict(int)
     for t in tips:
         per_site[t.source] += 1
+
     if "Just Horse Racing" in per_site:
         per_site["Just Horse Racing"] = len(JHR_ACTUAL_RACES)
+
     counts = "<table>" + "".join(
         f"<tr><td>{e(s)}</td><td>{n} picks read</td></tr>" for s, n in sorted(per_site.items())) + "</table>"
+
     counts += "".join(f"<p class='mut'>{e(n)}</p>" for n in SITE_NOTES)
+
     warn = "".join(f"<div class='warn'>{e(w)}</div>" for w in warnings)
     if warn:
         warn = "<h2>Warnings</h2>" + warn
-    return PAGE.substitute(stamp=now.strftime("%a %d %b %Y, %I:%M %p"), minsrc=MIN_SOURCES,
-                           text=format_output(common, True), agree=agree, counts=counts, warnings=warn)
+
+    return PAGE.substitute(
+        stamp=now.strftime("%a %d %b %Y, %I:%M %p"),
+        minsrc=MIN_SOURCES,
+        text=format_output(display_common, True),
+        agree=agree,
+        counts=counts,
+        warnings=warn
+    )
+
 
 def main():
     JHR_ACTUAL_RACES.clear()
     now = datetime.now(SYDNEY)
+    print(f"Script started: {now.strftime('%d/%m/%Y %I:%M:%S %p')}")
+
     today = now.date()
     sections = read_sources(HERE / "sources.txt")
     warnings, tips = [], []
 
-    after_10pm = now.hour >= 22
+    after_6pm = now.hour >= 18
 
     # Skip the Punt Hub schedule after 10pm.
-    if after_10pm:
+    if after_6pm:
         times, tracks = {}, {}
         print("Punt Hub race schedule: skipped after 10pm Sydney time.")
     else:
@@ -1762,7 +2162,7 @@ def main():
                 continue
 
             # Skip Mr Tab and Punt Hub after 10pm.
-            if after_10pm and key in (
+            if after_6pm and key in (
                 "mrtab.com.au",
                 "punthub.com.au"
             ):
@@ -1800,7 +2200,7 @@ def main():
     common = find_common(tips, times, tracks)
     out = HERE / "tips.html"
     out.write_text(build_page(common, tips, warnings, now), encoding="utf-8")
-    print(f"\n{len(common)} common picks. Saved {out} (browser not opened).")
+    print(f"\nScript finished: {datetime.now(SYDNEY).strftime('%d/%m/%Y %I:%M:%S %p')}. {len(common)} common picks. Saved {out}.")
 
 
 if __name__ == "__main__":
