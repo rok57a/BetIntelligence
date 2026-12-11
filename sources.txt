@@ -4,7 +4,7 @@
 
 [Horse Racing]
 https://mrtab.com.au/category/daily-free-tip/
-https://www.onthepunt.co.nz/
+# https://www.onthepunt.co.nz/
 https://www.justhorseracing.com.au/category/tips
 https://formpicks.com/racing
 https://punthub.com.au/tips
