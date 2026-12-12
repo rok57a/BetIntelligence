@@ -1216,7 +1216,11 @@ def parse_onthepunt(url, today, tracks, times):
 def parse_mrtab(url, today, tracks, times):
     text = BeautifulSoup(fetch(url).text, "html.parser").get_text("\n")
     save_debug("mrtab.txt", text)
-    head = re.compile(rf"TIPS\s*[\u2013\u2014-]\s*{MONTHS[today.month - 1]}\s+{today.day}(?:ST|ND|RD|TH)?\b", re.I)
+    head = re.compile(
+        rf"TIPS.*?[\u2013\u2014-]\s*{MONTHS[today.month - 1]}\s+"
+        rf"{today.day}(?:ST|ND|RD|TH)?\b",
+        re.I
+    )
     any_head = re.compile(r"TIPS\s*[\u2013\u2014-]\s*[A-Z]+\s+\d+", re.I)
     token = re.compile(r"([A-Z][A-Z .'\u2019-]{2,}):|RACE\s+(\d+)|(\d{1,2})\s*\.\s*([A-Za-z'\u2019 .-]+?)\s+\$\d")
     tips, matched = [], False
@@ -1976,9 +1980,11 @@ def format_output(common, markup=False):
             for race, race_tips in sorted(by_race.items()):
                 race_tips.sort(
                     key=lambda c: (
-                        0 if "Just Horse Racing" in c["sources"] else 1
+                        0 if c["bold"] else
+                        1 if c.get("italic", False) else
+                        2
                     )
-                )
+)
 
                 picks = []
 
