@@ -208,12 +208,37 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None,
                     pass
 
                 if clicked:
+                    if click_tab == "Tomorrow":
+                        try:
+                            page.wait_for_function(
+                                """
+                                () => {
+                                    const buttons = [...document.querySelectorAll('button')];
+                                    return buttons.some(button =>
+                                        button.innerText.trim() === 'Tomorrow' &&
+                                        button.className.includes('bg-[#3d3df5]') &&
+                                        button.className.includes('text-white')
+                                    );
+                                }
+                                """,
+                                timeout=10000
+                            )
+                        except Exception:
+                            EXTRA_WARNINGS.append(
+                                "FormPicks: Tomorrow tab was clicked but "
+                                "could not verify it became selected."
+                            )
+                            browser.close()
+                            return ""
+
                     try:
                         page.wait_for_load_state("networkidle", timeout=10000)
                     except Exception:
                         pass
 
-                    page.wait_for_timeout(3000)
+                    page.wait_for_timeout(
+                        more_wait_ms if more_wait_ms else 3000
+                    )
 
             if click_more:
                 pattern = re.compile(click_more, re.I)
@@ -989,7 +1014,7 @@ def parse_punthub(url, today, tracks, times):
         race_key = (norm(canon_track(track_name, tracks)), race)
         highest = race_maximums[race_key]
 
-        if highest >= 2 and count == highest:
+        if highest >= 3 and count == highest:
             tips.append(
                 Tip(
                     canon_track(track_name, tracks),
@@ -1979,12 +2004,12 @@ def format_output(common, markup=False):
 
             for race, race_tips in sorted(by_race.items()):
                 race_tips.sort(
-                    key=lambda c: (
-                        0 if c["bold"] else
-                        1 if c.get("italic", False) else
-                        2
-                    )
-)
+                key=lambda c: (
+                    0 if "Just Horse Racing" in c["sources"] and not c.get("italic", False) else
+                    1 if c.get("italic", False) else
+                    2
+                )
+            )
 
                 picks = []
 
