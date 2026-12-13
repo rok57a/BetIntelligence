@@ -1239,14 +1239,29 @@ def parse_onthepunt(url, today, tracks, times):
 
 # ----------------------------- Mr Tab ----------------------------------------
 def parse_mrtab(url, today, tracks, times):
-    text = BeautifulSoup(fetch(url).text, "html.parser").get_text("\n")
+    response = fetch(url)
+    html = response.text
+    save_debug("mrtab.html", html)
+    text = BeautifulSoup(html, "html.parser").get_text("\n")
     save_debug("mrtab.txt", text)
+
     head = re.compile(
-        rf"TIPS.*?[\u2013\u2014-]\s*{MONTHS[today.month - 1]}\s+"
-        rf"{today.day}(?:ST|ND|RD|TH)?\b",
+        rf"(?:TIPS?\s*[\u2013\u2014-]\s*|"
+        rf"(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)"
+        rf"\s*['\u2019]S\s+TIPS?"
+        rf"(?:\s+AND\s+QUADDIE)?\s*[\u2013\u2014-]\s*)"
+        rf"{MONTHS[today.month - 1]}\s+{today.day}"
+        rf"(?:ST|ND|RD|TH)?\b",
         re.I
     )
-    any_head = re.compile(r"TIPS\s*[\u2013\u2014-]\s*[A-Z]+\s+\d+", re.I)
+    any_head = re.compile(
+        r"(?:TIPS?\s*[\u2013\u2014-]\s*|"
+        r"(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)"
+        r"\s*['\u2019]S\s+TIPS?"
+        r"(?:\s+AND\s+QUADDIE)?\s*[\u2013\u2014-]\s*)"
+        r"[A-Z]+\s+\d+",
+        re.I
+    )
     token = re.compile(r"([A-Z][A-Z .'\u2019-]{2,}):|RACE\s+(\d+)|(\d{1,2})\s*\.\s*([A-Za-z'\u2019 .-]+?)\s+\$\d")
     tips, matched = [], False
     for m in head.finditer(text):
