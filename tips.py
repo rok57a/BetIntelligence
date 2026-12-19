@@ -187,58 +187,57 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None,
 
             if click_tab:
                 clicked = False
+
                 try:
+                    # Find the tab by its visible text.
                     tabs = page.get_by_text(click_tab, exact=True)
 
                     for i in range(tabs.count()):
-                        if tabs.nth(i).is_visible():
-                            tabs.nth(i).click(timeout=8000)
+                        candidate = tabs.nth(i)
+
+                        if candidate.is_visible():
+                            candidate.click(timeout=8000)
                             clicked = True
                             break
 
+                    # Fallback to button lookup.
                     if not clicked:
-                        page.get_by_role(
+                        button = page.get_by_role(
                             "button",
                             name=click_tab,
                             exact=True
-                        ).first.click(timeout=8000)
-                        clicked = True
+                        )
 
+                        if button.count() > 0:
+                            button.first.click(timeout=8000)
+                            clicked = True
+
+                except Exception as err:
+                    EXTRA_WARNINGS.append(
+                        f"FormPicks: could not click {click_tab} tab "
+                        f"({type(err).__name__}: {str(err)[:100]})."
+                    )
+
+                if not clicked:
+                    EXTRA_WARNINGS.append(
+                        f"FormPicks: could not locate or click "
+                        f"the {click_tab} tab."
+                    )
+                    browser.close()
+                    return ""
+
+                # Allow the tab's content to load.
+                try:
+                    page.wait_for_load_state(
+                        "networkidle",
+                        timeout=10000
+                    )
                 except Exception:
                     pass
 
-                if clicked:
-                    if click_tab == "Tomorrow":
-                        try:
-                            page.wait_for_function(
-                                """
-                                () => {
-                                    const buttons = [...document.querySelectorAll('button')];
-                                    return buttons.some(button =>
-                                        button.innerText.trim() === 'Tomorrow' &&
-                                        button.className.includes('bg-[#3d3df5]') &&
-                                        button.className.includes('text-white')
-                                    );
-                                }
-                                """,
-                                timeout=10000
-                            )
-                        except Exception:
-                            EXTRA_WARNINGS.append(
-                                "FormPicks: Tomorrow tab was clicked but "
-                                "could not verify it became selected."
-                            )
-                            browser.close()
-                            return ""
-
-                    try:
-                        page.wait_for_load_state("networkidle", timeout=10000)
-                    except Exception:
-                        pass
-
-                    page.wait_for_timeout(
-                        more_wait_ms if more_wait_ms else 3000
-                    )
+                page.wait_for_timeout(
+                    more_wait_ms if more_wait_ms else 5000
+                )
 
             if click_more:
                 pattern = re.compile(click_more, re.I)
@@ -248,8 +247,6 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None,
                 for _ in range(60):
                     target = None
 
-                    # Retry button lookup because the button can temporarily
-                    # disappear while another batch is loading.
                     for attempt in range(5):
                         found = page.get_by_role(
                             "button",
@@ -285,7 +282,6 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None,
                         target.click(timeout=8000)
                         clicks += 1
 
-                        # Wait for additional race information to appear.
                         try:
                             page.wait_for_function(
                                 """
@@ -301,7 +297,6 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None,
                             )
                             break
 
-                        # Allow additional asynchronously loaded content to settle.
                         if more_wait_ms > 0:
                             page.wait_for_timeout(more_wait_ms)
 
@@ -315,13 +310,6 @@ def render_page(url, wait_for=None, click_more=None, click_tab=None,
                     stopped_reason = "safety limit of 60 clicks reached"
 
                 after_text = page.locator("body").inner_text(timeout=5000)
-
-                race_count = len(
-                    re.findall(
-                        r"(?im)^Race\s*\d{1,2}\s*$",
-                        after_text
-                    )
-                )
 
                 label = (
                     "FormPicks tomorrow"
@@ -1833,10 +1821,20 @@ def formpicks_from_lines(lines, tracks):
 
     return out
 
+
 def parse_formpicks(url, today, tracks, times):
     tips, today_keys = [], set()
     now = datetime.now(SYDNEY)
-    tabs = [(1, "Tomorrow")] if now.hour >= 18 else ([(0, None), (1, "Tomorrow")] if now.weekday() == 4 else [(0, None)])
+
+    tabs = (
+        [(1, "Tomorrow")]
+        if now.hour >= 18
+        else (
+            [(0, None), (1, "Tomorrow")]
+            if now.weekday() == 4
+            else [(0, None)]
+        )
+    )
 
     for offset, tab in tabs:
         html_text = render_page(
@@ -1846,60 +1844,124 @@ def parse_formpicks(url, today, tracks, times):
             click_tab=tab,
             more_wait_ms=3000
         )
+
         suffix = "" if offset == 0 else "_tomorrow"
+
+        if offset == 1 and not html_text:
+            raise NoTips(
+                "could not verify that the Tomorrow tab was selected; "
+                "tomorrow's tips were not loaded"
+            )
+
         save_debug(f"formpicks{suffix}.html", html_text)
+
         soup = BeautifulSoup(html_text, "html.parser")
-        lines = [l.strip() for l in soup.get_text("\n", strip=True).split("\n") if l.strip()]
+
+        lines = [
+            l.strip()
+            for l in soup.get_text("\n", strip=True).split("\n")
+            if l.strip()
+        ]
+
         save_debug(f"formpicks{suffix}.txt", "\n".join(lines))
 
         # Read all race times independently of the qualifying selections.
         heads = []
+
         for i, line in enumerate(lines):
             m = re.match(r"^Race\s*(\d{1,2})$", line)
+
             if m:
                 heads.append((i, int(m.group(1)), 1))
-            elif line == "Race" and i + 1 < len(lines) and re.match(r"^\d{1,2}$", lines[i + 1]):
+
+            elif (
+                line == "Race"
+                and i + 1 < len(lines)
+                and re.match(r"^\d{1,2}$", lines[i + 1])
+            ):
                 heads.append((i, int(lines[i + 1]), 2))
 
         for n, (start, race, skip) in enumerate(heads):
-            block = lines[start + skip: heads[n + 1][0] if n + 1 < len(heads) else len(lines)]
+            block = lines[
+                start + skip:
+                heads[n + 1][0] if n + 1 < len(heads) else len(lines)
+            ]
+
             t_idx = next(
-                (k for k, l in enumerate(block)
-                 if re.match(r"^\d{1,2}:\d{2}\s*[ap]m$", l, re.I)),
+                (
+                    k for k, l in enumerate(block)
+                    if re.match(
+                        r"^\d{1,2}:\d{2}\s*[ap]m$",
+                        l,
+                        re.I
+                    )
+                ),
                 None
             )
+
             if t_idx is None or t_idx == 0:
                 continue
 
-            track = STATE_END.sub("", "".join(block[:t_idx]).strip()).strip()
-            tm = re.match(r"(\d{1,2}):(\d{2})\s*([ap])m", block[t_idx], re.I)
+            track = STATE_END.sub(
+                "",
+                "".join(block[:t_idx]).strip()
+            ).strip()
+
+            tm = re.match(
+                r"(\d{1,2}):(\d{2})\s*([ap])m",
+                block[t_idx],
+                re.I
+            )
 
             if track and tm:
-                hhmm = f"{int(tm.group(1)) % 12 + (12 if tm.group(3).lower() == 'p' else 0):02d}{tm.group(2)}"
+                hhmm = (
+                    f"{int(tm.group(1)) % 12 + (12 if tm.group(3).lower() == 'p' else 0):02d}"
+                    f"{tm.group(2)}"
+                )
+
                 track_key = norm(canon_track(track, tracks))
                 times[(track_key, race)] = hhmm
 
-        # Existing selection and score processing remains unchanged.
         scored = formpicks_from_lines(lines, tracks)
 
         if not scored:
-            if offset == 0:
-                raise NoTips("no races read (the page needs the browser reader; if Playwright is working, "
-                             "send me debug/formpicks.txt)")
-            continue
+            if offset == 1:
+                raise NoTips(
+                    "Tomorrow was selected, but no race selections were returned; "
+                    "tomorrow's tips may not have been published yet (see "
+                    "debug/formpicks_tomorrow.txt)"
+                )
 
-        keys = {(t.track, t.race, t.horse) for t, _ in scored}
+            raise NoTips(
+                "no races read (the page needs the browser reader; "
+                "if Playwright is working, send me debug/formpicks.txt)"
+            )
+
+        keys = {
+            (t.track, t.race, t.horse)
+            for t, _ in scored
+        }
+
         if offset == 0:
             today_keys = keys
+
         elif len(keys & today_keys) >= 0.5 * len(keys):
-            EXTRA_WARNINGS.append("FormPicks: the page still showed today's races after clicking Tomorrow, "
-                                  "so tomorrow was skipped.")
+            EXTRA_WARNINGS.append(
+                "FormPicks: the page still showed today's races after clicking Tomorrow, "
+                "so tomorrow was skipped."
+            )
             continue
 
         if all(score is None for _, score in scored):
-            if offset == 0:
-                raise NoTips("races found but no scores could be read - send me debug/formpicks.txt")
-            continue
+            if offset == 1:
+                raise NoTips(
+                    "Tomorrow returned races, but no pick scores could be read; "
+                    "tomorrow's tips were not accepted (see debug/formpicks_tomorrow.txt)"
+                )
+
+            raise NoTips(
+                "races found but no scores could be read - send me debug/formpicks.txt"
+            )
 
         for t, score in scored:
             if score is not None and score >= MIN_FORMPICKS_SCORE:
@@ -1907,7 +1969,15 @@ def parse_formpicks(url, today, tracks, times):
                 tips.append(t)
 
     if not tips:
-        raise NoTips(f"no top pick with a score of {MIN_FORMPICKS_SCORE}+ right now")
+        if tabs == [(1, "Tomorrow")]:
+            raise NoTips(
+                f"tomorrow's FormPicks page loaded, but no selections met the "
+                f"minimum score of {MIN_FORMPICKS_SCORE}+"
+            )
+
+        raise NoTips(
+            f"no top pick with a score of {MIN_FORMPICKS_SCORE}+ right now"
+        )
 
     return tips
 
@@ -2197,6 +2267,27 @@ def build_page(common, tips, warnings, now):
     )
 
 
+def write_common_json(common, now, out_path):
+    """Write a versioned, sport-neutral feed for downstream integrations."""
+    payload = {
+        "schema_version": 1,
+        "generated_at": now.isoformat(),
+        "timezone": "Australia/Sydney",
+        "sports": {
+            "horse_racing": {
+                "selections": [
+                    {**pick, "source_count": len(pick.get("sources", []))}
+                    for pick in common
+                ]
+            }
+        },
+    }
+    out_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main():
     JHR_ACTUAL_RACES.clear()
     now = datetime.now(SYDNEY)
@@ -2278,7 +2369,14 @@ def main():
     common = find_common(tips, times, tracks)
     out = HERE / "tips.html"
     out.write_text(build_page(common, tips, warnings, now), encoding="utf-8")
-    print(f"\nScript finished: {datetime.now(SYDNEY).strftime('%d/%m/%Y %I:%M:%S %p')}. {len(common)} common picks. Saved {out}.")
+
+    feed = HERE / "common_tips.json"
+    write_common_json(common, now, feed)
+
+    print(
+        f"\nScript finished: {datetime.now(SYDNEY).strftime('%d/%m/%Y %I:%M:%S %p')}. "
+        f"{len(common)} common picks. Saved {out} and {feed}."
+    )
 
 
 if __name__ == "__main__":
