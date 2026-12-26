@@ -42,6 +42,7 @@ TRACK_ALIASES = {
     "Sandown-Hillside": "Sandown",
     "Tab Park Gold Coast": "Gold Coast",
     "Fannie Bay": "Darwin",
+    "Mt Gambier": "Mount Gambier",
 }
 SITE_NAMES = {
     "mrtab.com.au": "Mr Tab",
@@ -1370,6 +1371,12 @@ def parse_jhr(url, today, tracks, times):
 
         if meeting_match:
             track_name = meeting_match.group(1).strip()
+
+            # Some JHR articles use a generic event name rather than
+            # the actual track, e.g. "Boxing Day races".
+            if track_name.lower() in ("boxing day",):
+                track_slug = re.sub(r"-horse-racing.*$", "", slug)
+                track_name = track_slug.replace("-", " ")
         else:
             # Retain the original slug-based fallback.
             track_slug = re.sub(r"-horse-racing.*$", "", slug)
